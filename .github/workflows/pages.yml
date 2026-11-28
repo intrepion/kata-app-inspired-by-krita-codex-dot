@@ -2,6 +2,7 @@ name: Test and deploy Mosslight
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,15 +19,22 @@ jobs:
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: '22'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run compile
+      - run: git diff --exit-code -- src/app.js src/engine.js src/model.js src/study.js
       - name: Validate source and tests
         run: npm run check
       - name: Build static app
         run: npm run build
       - uses: actions/configure-pages@v5.0.0
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v3.0.1
+        if: github.event_name != 'pull_request'
         with:
           path: dist
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
