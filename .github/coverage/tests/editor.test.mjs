@@ -195,4 +195,52 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   keys.keydown({...key('s'),metaKey:true});
   assert.equal(downloads.length,count+1);
 
+  // Keyboard and pointer gestures must not save or mutate layers mid-stroke.
+  keys.keydown(key('e'));
+  const initialSize=Number(el('size').value);
+  keys.keydown(key('['));
+  assert.equal(Number(el('size').value),initialSize-4);
+  keys.keydown(key(']'));
+  assert.equal(Number(el('size').value),initialSize);
+  const normalPointer=event(300,200);
+  painting.listeners.pointerdown({...normalPointer,button:2,preventDefault(){assert.fail('secondary button began a stroke');}});
+  painting.listeners.pointerdown({...normalPointer,pointerType:''});
+  painting.listeners.pointerdown({...normalPointer,pointerId:2,preventDefault(){assert.fail('second pointer began a stroke');}});
+  const downloadCount=downloads.length;
+  const layerCount=el('layer-count').textContent;
+  const selectedLayer=el('active-label').textContent;
+  el('add-layer').click();
+  el('save').click();
+  el('export').click();
+  await el('undo').click();
+  assert.equal(downloads.length,downloadCount);
+  assert.equal(el('layer-count').textContent,layerCount);
+  assert.equal(el('active-label').textContent,selectedLayer);
+  painting.listeners.pointerleave();
+  assert.equal(el('brush-cursor').style.display,'block');
+  painting.listeners.pointerup({...normalPointer,pointerId:2});
+  painting.listeners.pointermove({...normalPointer,getCoalescedEvents:()=>[]});
+  painting.listeners.lostpointercapture(normalPointer);
+  assert.match(el('status').textContent,/A new mark/);
+  painting.listeners.pointerleave();
+  assert.equal(el('brush-cursor').style.display,'none');
+  keys.keydown(key('ArrowLeft'));
+  const left=parseFloat(el('brush-cursor').style.left);
+  keys.keydown({...key('ArrowLeft'),shiftKey:true});
+  const farLeft=parseFloat(el('brush-cursor').style.left);
+  assert.ok(farLeft<left);
+  keys.keydown(key('ArrowDown'));
+  const below=parseFloat(el('brush-cursor').style.top);
+  keys.keydown(key('ArrowUp'));
+  assert.ok(parseFloat(el('brush-cursor').style.top)<below);
+
+  // A dirty painting warns on navigation; saving clears the warning.
+  let warnings=0;
+  const leave={preventDefault(){warnings++;}};
+  keys.beforeunload(leave);
+  assert.equal(warnings,1);
+  el('save').click();
+  keys.beforeunload(leave);
+  assert.equal(warnings,1);
+
 });
