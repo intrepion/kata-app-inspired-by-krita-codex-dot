@@ -1,56 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mountEditor} from './editor-fixture.mjs';
 
 test('editor preserves layer metadata across duplicate, reorder, undo and save', async t => {
-  const byId=new Map(), toolButtons=[], downloads=[];
-  let saved;
-  let unavailable=false, replace=false, sampled=[0,0,0,0], exportBlob=null;
-  const keys={};
-  class Element {
-    constructor(tag='div') {
-      this.tag=tag; this.children=[]; this.attrs=new Map(); this.dataset={};
-      this.style={}; this.listeners={}; this.classList={toggle:()=>{}};
-    }
-    get firstChild(){return this.children[0];}
-    setAttribute(key,value){this.attrs.set(key,value);}
-    append(...els){for(const el of els){el.parent=this;this.children.push(el);}}
-    replaceChildren(...els){this.children=[];this.append(...els);}
-    addEventListener(name,fn){this.listeners[name]=fn;}
-    click(){if(this.tag==='a') downloads.push(this.download);return this.onclick?.();}
-    remove(){this.parent.children=this.parent.children.filter(el=>el!==this);}
-    getBoundingClientRect(){return {width:1100,height:850,left:0,top:0};}
-    showModal(){this.open=true;}
-    close(){this.open=false;}
-    closest(){return null;}
-    focus(){document.activeElement=this;}
-    setPointerCapture(id){this.pointer=id;}
-    hasPointerCapture(id){return this.pointer===id;}
-    releasePointerCapture(){this.pointer=null;}
-    getContext(){return this.ctx??=new Proxy({getImageData:()=>({data:sampled})}, {get:(obj,p)=>obj[p]??(p.startsWith('create')?()=>({addColorStop(){}}):()=>{})});}
-    toBlob(fn){fn(exportBlob);}
-    toDataURL(){return 'data:image/png;base64,YQ==';}
-  }
-  const html=readFileSync(new URL('../../../index.html',import.meta.url),'utf8');
-  for(const [_,tag,attrs] of html.matchAll(/<([a-z][\w-]*)\b([^>]+)>/gi)){
-    const id=/\bid="([^"]+)"/.exec(attrs)?.[1], tool=/\bdata-tool="([^"]+)"/.exec(attrs)?.[1];
-    if(id){const el=new Element(tag);el.checked=/\bchecked\b/.test(attrs);byId.set(id,el);}
-    if(tool){const el=new Element(tag);el.dataset.tool=tool;toolButtons.push(el);}
-  }
-  const el=id=>{assert.ok(byId.has(id),id);return byId.get(id);};
-  const canvasTag=new Element();canvasTag.append({textContent:''});
-  el('palette').value=/<select\b[^>]*\bid="palette"[^>]*>\s*<option(?:\s[^>]*)?>([^<]+)/.exec(html)?.[1];
-  assert.ok(el('palette').value);
-  Object.assign(globalThis,{
-    document:{body:new Element('body'),createElement:tag=>new Element(tag),addEventListener(){},
-      querySelector:s=>s==='.canvas-tag'?canvasTag:s==='dialog[open]'?null:el(s.slice(1)),
-      querySelectorAll:s=>({'[data-tool]':toolButtons,'.preset':el('presets').children,'.swatch':el('swatches').children})[s]},
-    window:{addEventListener(name,fn){keys[name]=fn;}},
-    confirm:()=>replace,
-    ResizeObserver:class {observe(){}},
-    localStorage:{getItem:()=>null,setItem:(_key,value)=>{if(unavailable)throw Error('disabled');saved=JSON.parse(value);}},
-    Image:class {async decode(){const {WIDTH,HEIGHT}=await import('../../../src/model.js');this.naturalWidth=WIDTH;this.naturalHeight=HEIGHT;}},
-  });
+  const {el,keys,downloads,saved,config}=mountEditor();
   t.mock.timers.enable({apis:['setTimeout']});
   await import('../../../src/app.js');
   assert.equal(el('layer-count').textContent,'04 / 08');
@@ -74,6 +27,9 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   assert.equal(el('active-label').textContent,'Lantern');
   await el('redo').click();
   assert.equal(el('active-label').textContent,'Lantern copy');
+  el('layers').children[1].children[1].click();
+  assert.equal(el('active-label').textContent,'Lantern');
+  el('layers').children[0].children[1].click();
   const painting=el('painting');
   const key=(k,code=k)=>({key:k,code,target:painting,preventDefault(){}});
   const event=(x,y)=>({pointerId:1,pointerType:'pen',pressure:.8,button:0,clientX:x,clientY:y,preventDefault(){}});
@@ -82,13 +38,27 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   assert.match(el('status').textContent,/Show the selected layer/);
   el('layers').children[0].children[0].click();
   painting.listeners.pointerdown(event(200,200));
+  painting.listeners.pointermove({...event(215,215),getCoalescedEvents:()=>[event(205,205),event(215,215)]});
+  painting.listeners.pointerup(event(215,215));
+  assert.match(el('status').textContent,/A new mark/);
+  el('smooth').checked=true;el('mirror').checked=true;
+  painting.listeners.pointerdown(event(200,200));
   painting.listeners.pointermove(event(240,240));
+  painting.releasePointerCapture();
   painting.listeners.pointerup(event(240,240));
   assert.match(el('status').textContent,/A new mark/);
   keys.keydown(key('ArrowRight'));
   keys.keydown(key(' ','Space'));
   keys.keyup(key(' ','Space'));
   assert.match(el('status').textContent,/brush mark with the keyboard/);
+  el('mirror').checked=false;
+  keys.keydown(key(' ','Space'));
+  keys.keyup(key(' ','Space'));
+  assert.match(el('status').textContent,/brush mark with the keyboard/);
+  keys.keyup(key(' ','Space')); // releasing twice must not add another undo entry
+  keys.keyup(key('ArrowRight')); // unrelated keyup does not paint
+  keys.keydown({...key('h'),target:el('layer-name')}); // typing cannot activate Hand
+  assert.equal(el('active-label').textContent,'Lantern copy');
   keys.keydown(key('h'));
   painting.listeners.pointerdown(event(200,200));
   painting.listeners.pointermove(event(235,230));
@@ -98,34 +68,64 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   assert.equal(el('canvas-wrap').style.transform,'translate(0px,0px)');
   el('save').click();
   assert.match(downloads.at(-1),/\.mosslight$/);
-  assert.deepEqual(saved.layers.slice(-2).map(({name,opacity})=>[name,opacity]),[['Lantern',.42],['Lantern copy',.42]]);
-  const savedFile=JSON.stringify(saved);
+  assert.deepEqual(saved().layers.slice(-2).map(({name,opacity})=>[name,opacity]),[['Lantern',.42],['Lantern copy',.42]]);
+  const savedFile=JSON.stringify(saved());
   el('new').click();
   assert.equal(el('new-dialog').open,true);
   el('blank-project').click();
   assert.equal(el('new-dialog').open,false);
   assert.equal(el('layer-count').textContent,'02 / 08');
   const input=el('project-file');
+  el('open').click();
+  assert.equal(input.clicks,1);
   async function open(file){
     input.files=file?[file]:[];
     await input.onchange({target:input});
   }
+  await open();
   await open({size:25*1024*1024});
   assert.match(el('status').textContent,/too large/);
   await open({size:5,text:async()=>'{bad'});
   assert.match(el('status').textContent,/Could not open project/);
   await open({size:savedFile.length,text:async()=>savedFile});
   assert.equal(el('layer-count').textContent,'02 / 08');
-  replace=true;
-  await open({size:savedFile.length,text:async()=>savedFile});
+  config({replace:true});
+  let releaseRead;
+  const pending=open({size:savedFile.length,text:()=>new Promise(r=>{releaseRead=r;})});
+  const currentLayer=el('active-label').textContent;
+  const currentRow=el('layers').children[0];
+  currentRow.children[0].click();
+  currentRow.children[1].click();
+  assert.equal(el('layers').children[0],currentRow);
+  assert.equal(el('active-label').textContent,currentLayer);
+  el('open').click();
+  el('import-image').click();
+  assert.equal(input.clicks,1);
+  assert.equal(el('image-file').clicks,undefined);
+  el('new').click();
+  el('blank-project').click();
+  assert.equal(el('new-dialog').open,true);
+  el('new-dialog').close();
+  releaseRead(savedFile);
+  await pending;
   assert.match(el('status').textContent,/Project opened/);
   assert.equal(el('active-label').textContent,'Lantern copy');
   assert.equal(el('layer-count').textContent,'06 / 08');
   const image=el('image-file');
+  el('import-image').click();
+  assert.equal(image.clicks,1);
+  keys.keydown({...key('b'),altKey:true});
+  assert.equal(painting.style.cursor,'grab');
   image.files=[new File(['not png'],'wrong.txt',{type:'text/plain'})];
   await image.onchange({target:image});
   assert.match(el('status').textContent,/Choose a PNG/);
   assert.equal(el('layer-count').textContent,'06 / 08');
+  image.files=[];await image.onchange({target:image});
+  config({hugeImage:true});image.files=[new File(['large image fixture'],'huge.png',{type:'image/png'})];
+  await image.onchange({target:image});
+  assert.match(el('status').textContent,/exceeds 24 megapixels/);
+  assert.equal(el('layer-count').textContent,'06 / 08');
+  config({hugeImage:false});
   image.files=[new File(['fixture bytes'],'reference.png',{type:'image/png'})];
   await image.onchange({target:image});
   assert.match(el('status').textContent,/centered paint layer/);
@@ -144,12 +144,12 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   keys.keydown(key('i'));
   painting.listeners.pointerdown(event(200,200));
   assert.match(el('status').textContent,/transparent/);
-  sampled=[18,52,86,255];
+  config({sampled:[18,52,86,255]});
   painting.listeners.pointerdown(event(201,201));
   assert.equal(hex.value,'#123456');
   el('export').click();
   assert.match(el('status').textContent,/export failed/);
-  exportBlob=new Blob(['png'],{type:'image/png'});
+  config({exportBlob:new Blob(['png'],{type:'image/png'})});
   el('export').click();
   assert.match(downloads.at(-1),/\.png$/);
   el('add-layer').click();
@@ -167,8 +167,8 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   blend.value='multiply';
   blend.onchange({target:blend});
   el('save').click();
-  assert.equal(saved.layers.at(-1).blend,'multiply');
-  unavailable=true;
+  assert.equal(saved().layers.at(-1).blend,'multiply');
+  config({unavailable:true});
   el('save').click();
   assert.equal(el('save-state').textContent,'Download to keep');
   assert.match(downloads.at(-1),/\.mosslight$/);
@@ -219,6 +219,7 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   painting.listeners.pointerleave();
   assert.equal(el('brush-cursor').style.display,'block');
   painting.listeners.pointerup({...normalPointer,pointerId:2});
+  el('smooth').checked=false;
   painting.listeners.pointermove({...normalPointer,getCoalescedEvents:()=>[]});
   painting.listeners.lostpointercapture(normalPointer);
   assert.match(el('status').textContent,/A new mark/);
@@ -242,5 +243,23 @@ test('editor preserves layer metadata across duplicate, reorder, undo and save',
   el('save').click();
   keys.beforeunload(leave);
   assert.equal(warnings,1);
-
+  config({replace:true,unavailable:false});
+  document.hidden=false;
+  keys.visibilitychange();
+  el('clear-layer').click();
+  document.hidden=true;
+  keys.visibilitychange();
+  assert.equal(el('save-state').textContent,'Saved in this browser');
+  el('load-study').click();
+  assert.equal(el('layer-count').textContent,'04 / 08');
+  assert.equal(el('undo').disabled,true);
+  keys.keydown({...key('z'),ctrlKey:true});
+  await flush();
+  assert.equal(el('layer-count').textContent,'04 / 08');
+  assert.equal(el('undo').disabled,true);
+  for(let i=0;i<3;i++)el('delete-layer').click();
+  assert.equal(el('layer-count').textContent,'01 / 08');
+  assert.equal(el('delete-layer').disabled,true);
+  assert.equal(el('move-down').disabled,true);
+  assert.equal(el('move-up').disabled,true);
 });

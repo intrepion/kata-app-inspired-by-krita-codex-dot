@@ -18,3 +18,11 @@ test('interpolation reaches final coordinates and pressure',()=>{const points=in
 test('zero-length strokes remain valid',()=>assert.equal(interpolate({x:2,y:2,pressure:.5},{x:2,y:2,pressure:.5},0).length,1));
 test('filenames and names are bounded and safe',()=>{assert.equal(safeName('  '),'Untitled study');assert.equal(safeFilename('../../My art?!'),'my-art');assert.equal(safeFilename('💚'),'mosslight');assert.equal(clamp(50,0,10),10);});
 test('five distinct presets and two twelve-color palettes',()=>{assert.equal(new Set(PRESETS.map(x=>x.id)).size,5);Object.values(PALETTES).forEach(colors=>{assert.equal(colors.length,12);colors.forEach(c=>assert.match(c,/^#[0-9a-f]{6}$/));});});
+
+test('legacy empty layer names receive predictable labels without changing the source',()=>{
+ const original=base();original.layers[0].name='';
+ const restored=validateProject(original);
+ assert.equal(restored.layers[0].name,'Layer 1');
+ assert.equal(original.layers[0].name,'');
+ assert.equal(safeName(null),'Untitled study');
+});
