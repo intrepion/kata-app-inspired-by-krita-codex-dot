@@ -24,6 +24,13 @@ test('loopback preview serves exact app bytes, HEAD metadata, and normal errors'
       assert.equal(head.headers.get('content-type'),normal.headers.get('content-type'));
       assert.equal(await head.text(),'');
     }
+    const license=await fetch(origin+'/LICENSE');
+    assert.equal(license.status,200);assert.equal(license.headers.get('content-type'),'application/octet-stream');
+    assert.match(await license.text(),/MIT License/);
+    for(const target of ['/.private-fixture','/file%00','/file%5C']){
+      const rejected=await fetch(origin+target);
+      assert.equal(rejected.status,404);assert.equal(await rejected.text(),'Not found');
+    }
     const missing=await fetch(origin+'/missing-artwork.png');
     assert.equal(missing.status,404);
     assert.equal(await missing.text(),'Not found');
